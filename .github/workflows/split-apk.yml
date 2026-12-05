@@ -1,0 +1,54 @@
+name: Split APK into downloadable chunks
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful Build APK (test) run id
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  split:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: true
+          fetch-depth: 1
+      - name: Download the APK artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: dsh-go-apk-arm64
+          path: artifact
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ inputs.run_id }}
+      - name: Commit chunks to apk-chunks branch
+        env:
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          apk=$(find artifact -name '*.apk' -print -quit)
+          test -n "$apk"
+          test "$(sha256sum "$apk" | cut -d' ' -f1)" = f861b8116877d595ec2ea7c4687d81228d0a56f702cfc9b7297872632ee52baa
+          rm -rf chunks
+          mkdir chunks
+          split -b 8M -d -a 3 "$apk" chunks/part-
+          (cd chunks && sha256sum part-* > SHA256SUMS)
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git checkout --orphan apk-chunks
+          git rm -rf --cached . >/dev/null 2>&1 || true
+          find . -mindepth 1 -maxdepth 1 ! -name chunks ! -name .git -exec rm -rf {} +
+          mv chunks/* .
+          rmdir chunks
+          git add .
+          git commit -m "APK chunks for run ${RUN_ID}"
+          git push --force origin apk-chunks
+          echo "size=$(stat -c %s "$apk")"
+          echo "sha256=$(sha256sum "$apk" | cut -d' ' -f1)"
