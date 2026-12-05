@@ -99,6 +99,23 @@ class ChrootLaunchTest {
         }
     }
 
+    @Test fun runtimeProbeUsesPresenceNotAppExecPermission() {
+        val dir = java.nio.file.Files.createTempDirectory("chroot-launch").toFile()
+        try {
+            java.io.File(dir, "usr/sbin").mkdirs()
+            java.io.File(dir, "usr/bin").mkdirs()
+            java.io.File(dir, "bin").mkdirs()
+            // Deliberately 0644: the probe must check presence, not execution. A broken
+            // executable is the launch's job to report, not a reason to hide the switch.
+            assertTrue(java.io.File(dir, "usr/sbin/chroot").writeText("fixture"))
+            assertTrue(java.io.File(dir, "usr/bin/setpriv").writeText("fixture"))
+            assertTrue(java.io.File(dir, "bin/sh").writeText("fixture"))
+            assertEquals(null, ChrootLaunch.unavailable(dir, 34, "arm64-v8a", su))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun noSuMeansNoChroot() {
         assertEquals(ChrootLaunch.NO_ROOT, ChrootLaunch.unavailable(java.io.File(root), 34, "arm64-v8a", null))
         assertEquals(null, ChrootLaunch.suPath { false })

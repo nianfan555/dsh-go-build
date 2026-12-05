@@ -261,7 +261,15 @@ class DshProcess(
         else if (directFallbackReason == ChrootLaunch.API_TOO_OLD) listener.onLog("[dsh-app] chroot off: Android ${android.os.Build.VERSION.SDK_INT} is below the API this launch needs", "system")
         else if (directFallbackReason == ChrootLaunch.UNSUPPORTED) listener.onLog("[dsh-app] chroot off: ABI ${manifest.abi} is not one this launch supports", "system")
         listener.onLog("[dsh-app] launch method: ${if (chroot) "chroot" else if (tawc) "tawcroot" else if (direct) "direct-glibc" else "proot"}${if ((directEngine || tawcEngine || chrootEngine) && safe) " (safe recovery)" else ""}", "system")
-        listener.onLog("[dsh-app] launching ${builder.command().joinToString(" ") { redact(it) }}", "system")
+        // The chroot script is one su argument containing the whole guest environment.
+        // redact() only recognizes KEY=VALUE at the start of an argument, so printing
+        // this argv would expose API keys. Log the shape, never the script.
+        val launchLine = if (chrootPlan != null) {
+            "${chrootPlan.argv[0]} -c <script omitted: ${chrootPlan.guest.size} guest arguments>"
+        } else {
+            builder.command().joinToString(" ") { redact(it) }
+        }
+        listener.onLog("[dsh-app] launching $launchLine", "system")
         // stop() came in while this was being prepared: don't launch at all.
         if (stopping) {
             listener.onExit(this, 0, true)
