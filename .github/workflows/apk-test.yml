@@ -165,8 +165,9 @@ jobs:
           du -sh app/build app/android/app/build app/android/build 2>/dev/null || true
           rm -rf app/build app/android/app/build app/android/build
           # Toolchains this workflow never invokes. They occupy several GB on the
-          # hosted image and have filled the runner disk during release packaging.
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost "$AGENT_TOOLSDIRECTORY"
+          # hosted image. Do not remove AGENT_TOOLSDIRECTORY: it also holds this
+          # job's JDK and Flutter, which the packaging step still needs.
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost
           df -h /
       # --no-companion: the licensed companion pack stays out of the repository,
       # and this build is for testing the app itself.
