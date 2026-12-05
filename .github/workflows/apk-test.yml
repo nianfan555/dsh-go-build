@@ -1,15 +1,18 @@
 # Builds an installable dsh-go APK from any branch, for testing a change on a
 # real phone. Not a release path: no signing key, no update.json, no upload to
-# any download route — the artifact is a debug-signed build handed to whoever
+# any download route — the artifact is a (debug-)signed build handed to whoever
 # launched the run.
 #
 #   Actions → Build APK (test) → Run workflow → pick a branch
 #
 # The bundled runtime (Ubuntu rootfs + Node + DSH) is a 150 MB build product of
-# runtime/build-runtime.sh, which this repo never commits. Rebuilding it takes
-# about an hour on a runner, so this workflow restores it from the Runtime
-# workflow's artifact of the same commit when one exists, and builds it here
-# otherwise.
+# runtime/build-runtime.sh that this repo never commits. Rebuilding it here does
+# not work today: runtime/build-runtime.sh fetches proot and friends from the
+# Termux package repo, which answers 404 and is unreachable from CI. So the
+# runtime comes from the `runtime-cache` release on this repository, uploaded
+# once from a phone that already had a working build. A branch that actually
+# changes runtime/ still needs `runtime-cache` refreshed; the artifact cache and
+# the real build stay here as fallbacks.
 name: Build APK (test)
 
 on:
@@ -40,24 +43,57 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     outputs:
-      source: ${{ steps.restore.outcome == 'success' && 'artifact' || 'built' }}
+      source: ${{ steps.get.outputs.source }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      # The Runtime workflow publishes runtime/out as `runtime-<abi>`; reuse this
-      # commit's copy instead of spending an hour rebuilding identical bytes.
-      - name: Restore the runtime built for this commit
-        id: restore
-        continue-on-error: true
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: runtime-${{ inputs.flavor == 'x64' && 'x86_64' || 'arm64-v8a' }}
-          path: runtime/out
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          run-id: ${{ github.run_id }}
+      # Runtime acquisition, best first: the prebuilt release asset (works today),
+      # an artifact another run produced from this branch, then a real build.
+      - name: Get the bundled runtime
+        id: get
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ABI: ${{ inputs.flavor == 'x64' && 'x86_64' || 'arm64-v8a' }}
+        run: |
+          set -uo pipefail
+          dest="runtime/out/$ABI"
+          api="https://api.github.com/repos/${{ github.repository }}"
+
+          asset=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" "$api/releases/tags/runtime-cache" 2>/dev/null \
+            | python3 -c "import json,sys; d=json.load(sys.stdin); print(next((a['id'] for a in d.get('assets',[]) if a['name']=='runtime-$ABI.tar'), ''))" 2>/dev/null || true)
+          if [ -n "${asset:-}" ]; then
+            echo "runtime: downloading prebuilt asset $asset"
+            curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" \
+              "$api/releases/assets/$asset" -o /tmp/runtime.tar
+            mkdir -p "$dest"
+            tar xf /tmp/runtime.tar -C "$dest"
+            echo "source=release" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Not on the exact commit: any runtime bytes from this branch will do, since
+          # this workflow's own file is the only thing that usually changes.
+          runs=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" \
+            "$api/actions/runs?branch=${{ github.ref_name }}&per_page=100" 2>/dev/null \
+            | python3 -c "import json,sys; d=json.load(sys.stdin); print('\n'.join(str(r['id']) for r in d.get('workflow_runs',[]) if r['id'] != ${{ github.run_id }} and r.get('status')=='completed' and r.get('conclusion')=='success'))" 2>/dev/null || true)
+          for id in ${runs:-}; do
+            found=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" "$api/actions/runs/$id/artifacts?per_page=100" \
+              | python3 -c "import json,sys; d=json.load(sys.stdin); print(next((a['id'] for a in d.get('artifacts',[]) if a['name']=='runtime-out-${{ inputs.flavor }}' and not a['expired']), ''))" 2>/dev/null || true)
+            if [ -n "${found:-}" ]; then
+              echo "runtime: reusing artifact $found from run $id"
+              curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "$api/actions/artifacts/$found/zip" -o /tmp/runtime.zip
+              mkdir -p "$dest"
+              unzip -q -o /tmp/runtime.zip -d "$dest"
+              echo "source=artifact" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+
+          echo "runtime: nothing prebuilt; building (the Termux mirror must be reachable)"
+          echo "source=build" >> "$GITHUB_OUTPUT"
       - name: Build the runtime
-        if: steps.restore.outcome != 'success'
+        if: steps.get.outputs.source == 'build'
         run: runtime/build-runtime.sh ${{ inputs.flavor == 'x64' && 'x86_64' || 'arm64-v8a' }}
       - name: The bundle the APK build checks
         run: python3 -I tooling/check_runtime_bundle.py ${{ inputs.flavor }}
@@ -94,6 +130,13 @@ jobs:
         with:
           name: runtime-out-${{ inputs.flavor }}
           path: runtime/out
+      # local.properties is gitignored, and settings.gradle.kts reads it before anything
+      # else runs: without it Gradle fails on the first line of the build.
+      - name: Flutter plugins and local.properties
+        working-directory: app
+        run: |
+          flutter pub get --enforce-lockfile
+          printf 'sdk.dir=%s\nflutter.sdk=%s\n' "$ANDROID_HOME" "$FLUTTER_ROOT" > android/local.properties
       - name: Localized strings and guide are in sync
         run: |
           python3 app/tool/l10n_merge.py --check
@@ -102,6 +145,14 @@ jobs:
       - name: Android unit tests
         working-directory: app/android
         run: gradle --stacktrace :app:testArm64DebugUnitTest -x :app:compileFlutterBuildArm64Debug
+      # build-apk.sh calls build.py without --ndk, and build.py only falls back to
+      # ANDROID_NDK_HOME or the SDK's ndk/ from the environment or local.properties.
+      # Exporting it once keeps that call working for every later step too.
+      - name: NDK for libtawcroot.so
+        run: |
+          version=$(python3 -c 'import json; print(json.load(open("runtime/tawcroot/source.json"))["ndkVersion"])')
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$version"
+          printf 'ANDROID_NDK_HOME=%s\n' "$ANDROID_HOME/ndk/$version" >> "$GITHUB_ENV"
       # --no-companion: the licensed companion pack stays out of the repository,
       # and this build is for testing the app itself.
       - name: Build APK
