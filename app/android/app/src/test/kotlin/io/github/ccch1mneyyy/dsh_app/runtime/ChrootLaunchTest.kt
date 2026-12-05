@@ -107,9 +107,9 @@ class ChrootLaunchTest {
             java.io.File(dir, "bin").mkdirs()
             // Deliberately 0644: the probe must check presence, not execution. A broken
             // executable is the launch's job to report, not a reason to hide the switch.
-            assertTrue(java.io.File(dir, "usr/sbin/chroot").writeText("fixture"))
-            assertTrue(java.io.File(dir, "usr/bin/setpriv").writeText("fixture"))
-            assertTrue(java.io.File(dir, "bin/sh").writeText("fixture"))
+            java.io.File(dir, "usr/sbin/chroot").writeText("fixture")
+            java.io.File(dir, "usr/bin/setpriv").writeText("fixture")
+            java.io.File(dir, "bin/sh").writeText("fixture")
             assertEquals(null, ChrootLaunch.unavailable(dir, 34, "arm64-v8a", su))
         } finally {
             dir.deleteRecursively()
