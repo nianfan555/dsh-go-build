@@ -17,9 +17,8 @@ import java.io.File
  *   ([L2sMigration], the same migration the Direct launch uses).
  * - `/dev` layout, which PRoot shimmed, must exist in the rootfs.
  *
- * The guest runs as uid 0, so [RuntimeProcessOwnership] cannot attribute its
- * processes by uid. [stopCommand] stops it through the pid file the launch
- * command writes, in the same root shell.
+ * The root shell drops back to the app's uid/gid before exec'ing the guest, so
+ * the existing [RuntimeProcessOwnership] stop path works unchanged.
  */
 object ChrootLaunch {
     /** Fallback reasons, shaped like [TawcrootLaunch]'s constants. */
@@ -59,6 +58,7 @@ object ChrootLaunch {
         // by root is meaningful to root, not to the app. `canExecute` is always false
         // for this app, which silently disables chroot even on a rooted phone.
         !File(rootfs, "usr/sbin/chroot").isFile && !File(rootfs, "usr/bin/chroot").isFile -> MISSING_RUNTIME
+        !File(rootfs, "usr/bin/setpriv").isFile -> MISSING_RUNTIME
         !File(rootfs, "bin/sh").exists() -> MISSING_RUNTIME
         else -> null
     }
@@ -80,7 +80,7 @@ object ChrootLaunch {
      * command) verbatim, so overlays, `--patch` arguments and the pid echo stay
      * identical to a PRoot start.
      */
-    fun prepare(rootfs: String, su: String, prootArgv: List<String>): Plan {
+    fun prepare(rootfs: String, su: String, prootArgv: List<String>, uid: Int, gid: Int): Plan {
         if (!absolutePath(rootfs)) throw Unsupported("rootfs")
         if (!absolutePath(su)) throw Unsupported("su")
         val envAt = prootArgv.indexOf("/usr/bin/env")
@@ -121,7 +121,13 @@ object ChrootLaunch {
         // The guest command is the same argv chroot(1) gets after the new root.
         // Build the launcher as one string first: `steps + "a" + "b"` would append each
         // piece as its own list element, splitting the command across lines.
-        val launcher = "exec chroot " + quote(rootfs) + " " + guest.joinToString(" ") { quote(it) }
+        // Drop root after chroot: the guest writes the profile and session state, and a
+        // root run leaves root:root 0600 files that break a later PRoot/Direct launch.
+        // setpriv is shipped in this Ubuntu rootfs; a missing binary is an unavailable
+        // launch, checked before we get here.
+        val launcher = "exec chroot " + quote(rootfs) + " " +
+            quote("/usr/bin/setpriv") + " --reuid=" + uid + " --regid=" + gid + " --clear-groups " +
+            guest.joinToString(" ") { quote(it) }
         val script = (steps + launcher).joinToString("\n")
         // `su -c` takes exactly one shell command on Magisk, KernelSU and APatch.
         return Plan(listOf(su, "-c", script), rootfs, guest)
@@ -164,6 +170,7 @@ object ChrootLaunch {
         lines += "mountpoint -q $r/dev/pts 2>/dev/null || mount -t devpts -o mode=620,ptmxmode=666 devpts $r/dev/pts 2>/dev/null"
         lines += "mountpoint -q $r/dev/shm 2>/dev/null || mount -t tmpfs -o mode=1777 tmpfs $r/dev/shm 2>/dev/null"
         lines += "for n in null zero full random urandom tty ptmx; do [ -e /dev/\$n ] && [ ! -e $r/dev/\$n ] && cp -a /dev/\$n $r/dev/\$n 2>/dev/null; done"
+        lines += "[ -e $r/dev/random ] || ln -s urandom $r/dev/random 2>/dev/null"
         lines += "[ -e $r/dev/fd ] || ln -s /proc/self/fd $r/dev/fd 2>/dev/null"
         lines += "[ -e $r/dev/stdin ] || ln -s /proc/self/fd/0 $r/dev/stdin 2>/dev/null"
         lines += "[ -e $r/dev/stdout ] || ln -s /proc/self/fd/1 $r/dev/stdout 2>/dev/null"
@@ -172,30 +179,21 @@ object ChrootLaunch {
         lines += "mkdir -p $r/var/lib/dsh-app/empty 2>/dev/null"
         lines += "mountpoint -q $r/sys/fs/selinux 2>/dev/null || mount --bind $r/var/lib/dsh-app/empty $r/sys/fs/selinux 2>/dev/null"
         // The prepared binds, as real mounts. The rootfs-as-itself alias is not one.
+        // /dev's nodes and links, /dev/shm and the pseudo filesystems were set up above;
+        // rebinding them is either redundant or follows a live guest /proc link into
+        // the host. Everything else resolves its target before mkdir/mount, so a guest
+        // symlink can never redirect a mount outside the rootfs.
+        val prepared = setOf("/dev/random", "/dev/fd", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/shm")
         for ((host, guest) in binds) {
-            if (guest == "/dev" || guest == "/proc" || guest == "/sys") continue
+            if (guest in prepared || guest == "/dev" || guest == "/proc" || guest == "/sys") continue
             if (host.trimEnd('/') == r.trimEnd('/')) continue
-            lines += "mkdir -p $r$guest 2>/dev/null"
-            lines += "mountpoint -q $r$guest 2>/dev/null || mount --bind ${quote(host)} $r$guest 2>/dev/null"
+            val target = "realpath -m -- $r$guest"
+            lines += "target=\$($target) || exit 1"
+            lines += "mkdir -p -- \"\$target\" 2>/dev/null || exit 1"
+            lines += "mountpoint -q -- \"\$target\" 2>/dev/null || mount --bind -- ${quote(host)} \"\$target\" 2>/dev/null || exit 1"
         }
         return lines
     }
-
-    /**
-     * Stops a chroot guest. The launch script ends in `exec chroot ...`, so the pid
-     * file holds the guest itself; `su` is only its parent and destroying the local
-     * `su` process would orphan the guest. The same root shell signals it instead.
-     */
-    fun stopScript(rootfs: String, pidFile: String = PID_FILE): String = listOf(
-        "pid=\$(cat ${quote("$rootfs/$pidFile")} 2>/dev/null)",
-        "if [ -n \"\$pid\" ]; then",
-        "  kill -TERM \"\$pid\" 2>/dev/null",
-        "  i=0; while kill -0 \"\$pid\" 2>/dev/null && [ \$i -lt 50 ]; do sleep 0.1; i=\$((i+1)); done",
-        "  kill -KILL \"\$pid\" 2>/dev/null",
-        "fi",
-        "rm -f ${quote("$rootfs/$pidFile")} 2>/dev/null",
-        "exit 0",
-    ).joinToString("\n")
 
     /**
      * A host path this object may hand to `su -c`: absolute, with no `:` (a bind

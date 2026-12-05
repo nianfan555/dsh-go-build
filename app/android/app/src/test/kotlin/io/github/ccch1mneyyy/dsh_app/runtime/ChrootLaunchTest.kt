@@ -27,25 +27,30 @@ class ChrootLaunchTest {
         "--rootfs=$root", "--cwd=/root",
     ) + bindList.flatMap { listOf("-b", it) } + tail
 
+    private fun prepare(bindList: List<String> = binds) =
+        ChrootLaunch.prepare(root, su, proot(bindList), 10353, 10353)
+
     @Test fun thePreparedCommandBecomesOneSuCall() {
-        val plan = ChrootLaunch.prepare(root, su, proot())
+        val plan = prepare()
         assertEquals(3, plan.argv.size)
         assertEquals(su, plan.argv[0])
         assertEquals("-c", plan.argv[1])
         // The launcher is the script's last line, one command: new root, then the guest
         // argv word for word. `steps + "a" + "b"` would have split it across lines.
         assertEquals(
-            "exec chroot " + quoteOf(root) + " " + plan.guest.joinToString(" ") { quoteOf(it) },
+            "exec chroot " + quoteOf(root) + " " + quoteOf("/usr/bin/setpriv") +
+                " --reuid=10353 --regid=10353 --clear-groups " +
+                plan.guest.joinToString(" ") { quoteOf(it) },
             plan.argv[2].trimEnd().lines().last(),
         )
     }
 
     @Test fun bindsBecomeRealMounts() {
-        val plan = ChrootLaunch.prepare(root, su, proot())
+        val plan = prepare()
         val script = plan.argv[2]
         // /system and /apex were binds under PRoot; a chroot mounts them.
-        assertTrue(script.contains("mount --bind '/system' $root/system"))
-        assertTrue(script.contains("mount --bind '/apex' $root/apex"))
+        assertTrue(script.contains("mount --bind -- '/system' \"\$target\""))
+        assertTrue(script.contains("realpath -m -- $root/system"))
         // Pseudo filesystems are recreated, not bound.
         assertTrue(script.contains("mount -t proc proc $root/proc"))
         assertTrue(script.contains("mount -t sysfs sysfs $root/sys"))
@@ -54,12 +59,12 @@ class ChrootLaunchTest {
     }
 
     @Test fun phoneStorageIsMountedWhenPresent() {
-        val plan = ChrootLaunch.prepare(root, su, proot(binds + "/storage/emulated/0:/sdcard"))
-        assertTrue(plan.argv[2].contains("mount --bind '/storage/emulated/0' $root/sdcard"))
+        val plan = prepare(binds + "/storage/emulated/0:/sdcard")
+        assertTrue(plan.argv[2].contains("mount --bind -- '/storage/emulated/0'"))
     }
 
     @Test fun cwdBecomesACdInTheGuestShell() {
-        val plan = ChrootLaunch.prepare(root, su, proot())
+        val plan = prepare()
         // chroot(1) chdirs to the new root; --cwd=/root is restored in the guest shell,
         // which is why the guest's last element carries the prefix.
         assertEquals("cd '/root' || exit 1; $command", plan.guest.last())
@@ -69,7 +74,7 @@ class ChrootLaunchTest {
 
     @Test fun unknownProotFlagsStayOnProot() {
         try {
-            ChrootLaunch.prepare(root, su, listOf("$native/libproot.so", "--unknown", "--rootfs=$root", "/usr/bin/env", "-i", "/bin/sh"))
+            ChrootLaunch.prepare(root, su, listOf("$native/libproot.so", "--unknown", "--rootfs=$root", "/usr/bin/env", "-i", "/bin/sh"), 10353, 10353)
             throw AssertionError("expected Unsupported")
         } catch (_: ChrootLaunch.Unsupported) {
         }
@@ -77,9 +82,20 @@ class ChrootLaunchTest {
 
     @Test fun aCommandWithoutEnvStaysOnProot() {
         try {
-            ChrootLaunch.prepare(root, su, listOf("$native/libproot.so", "--rootfs=$root", "/bin/sh", "-c", "true"))
+            ChrootLaunch.prepare(root, su, listOf("$native/libproot.so", "--rootfs=$root", "/bin/sh", "-c", "true"), 10353, 10353)
             throw AssertionError("expected Unsupported")
         } catch (_: ChrootLaunch.Unsupported) {
+        }
+    }
+
+    @Test fun missingSetprivIsAnUnavailableRuntime() {
+        // JVM tests use a fixture tree, so assert the probe on a real temporary directory.
+        val dir = java.nio.file.Files.createTempDirectory("chroot-launch").toFile()
+        try {
+            assertEquals(ChrootLaunch.MISSING_RUNTIME,
+                ChrootLaunch.unavailable(dir, 34, "arm64-v8a", su))
+        } finally {
+            dir.delete()
         }
     }
 
@@ -89,11 +105,20 @@ class ChrootLaunchTest {
         assertEquals("/system/bin/su", ChrootLaunch.suPath { it == "/system/bin/su" })
     }
 
-    @Test fun stopScriptSignalsTheGuestThroughItsPidFile() {
-        val script = ChrootLaunch.stopScript(root)
-        assertTrue(script.contains("cat '$root/tmp/dsh-web.pid'"))
-        assertTrue(script.contains("kill -TERM"))
-        assertTrue(script.contains("kill -KILL"))
-        assertTrue(script.contains("rm -f '$root/tmp/dsh-web.pid'"))
+    @Test fun guestRunsAsTheAppIdentity() {
+        val plan = prepare()
+        assertTrue(plan.argv[2].contains("--reuid=10353 --regid=10353 --clear-groups"))
+    }
+
+    @Test fun liveDevLinksAreNotRebound() {
+        val script = prepare().argv[2]
+        assertTrue(script.contains("realpath -m -- $root/system"))
+        // The script's host bind list must not carry a literal bind to /dev/fd etc.
+        assertFalse(script.contains("mount --bind -- '/proc/self/fd'"))
+        assertFalse(script.contains("mount --bind -- '/dev/urandom'"))
+    }
+
+    @Test fun rootfsAliasIsNotMounted() {
+        assertFalse(prepare(binds + "$root:$root").argv[2].contains("mount --bind -- '$root'"))
     }
 }

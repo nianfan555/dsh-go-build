@@ -222,7 +222,7 @@ class DshProcess(
         // chroot runs the very same guest argv, so only the wrapper differs. Prepared
         // before `env` is cleared by the other branches above.
         val chrootPlan = if (!chroot) null else try {
-            ChrootLaunch.prepare(rootfs.canonicalPath, ChrootLaunch.suPath() ?: error("chroot: no su"), argv)
+            ChrootLaunch.prepare(rootfs.canonicalPath, ChrootLaunch.suPath() ?: error("chroot: no su"), argv, AndroidProcess.myUid(), AndroidProcess.myUid())
         } catch (e: ChrootLaunch.Unsupported) {
             listener.onLog("[dsh-app] chroot fallback: ${e.message}; compatible launch this time", "system")
             chroot = false
@@ -390,18 +390,12 @@ class DshProcess(
         val p = process ?: return
         stopper = thread(name = "dsh-stop", isDaemon = true) {
             try {
-                // chroot: the guest is uid 0, so the app cannot signal it and cannot read
-                // its /proc entry as owned. The same root shell stops it through the pid
-                // file the launch command wrote.
-                if (chroot) {
-                    stopChroot()
-                    waitExit(p, 5000)
-                    return@thread
-                }
+                // chroot drops to the app's uid/gid with setpriv, so the same owned-guest
+                // signal path applies; only its parent is su instead of a tracer/loader.
                 val node = if (p.isAlive) guestRecord() else null
                 val proot = if (direct || tawc) null else node?.let { child -> processSnapshot().records.firstOrNull { it.pid == child.parent && it.proot } }
                 if (node != null) signalOwned(node, OsConstants.SIGTERM)
-                else if ((direct || tawc) && p.isAlive) p.destroy() // loader/preload may fail before writing its pid file
+                else if ((direct || tawc || chroot) && p.isAlive) p.destroy() // launcher may fail before writing its pid file
                 if (!waitExit(p, 5000) && proot != null) signalOwned(proot, OsConstants.SIGQUIT)
                 // Tawcroot needs no extra QUIT grace; retain PRoot and Direct's existing wait.
                 if (!tawc) waitExit(p, 2000)
@@ -416,22 +410,6 @@ class DshProcess(
                 }
             }
         }
-    }
-
-    /**
-     * Runs the chroot teardown in a root shell. Best effort: a denied `su` here
-     * only leaves the guest to be killed by the pid file on the next launch, and
-     * [stop] still destroys the local `su` process either way.
-     */
-    private fun stopChroot() {
-        val su = ChrootLaunch.suPath() ?: return
-        runCatching {
-            ProcessBuilder(listOf(su, "-c", ChrootLaunch.stopScript(rootfs.canonicalPath)))
-                .redirectErrorStream(true)
-                .start()
-                .also { it.inputStream.bufferedReader().use { reader -> reader.readText() } }
-                .waitFor()
-        }.onFailure { listener.onLog("[dsh-app] chroot stop: ${it.javaClass.simpleName}: ${it.message}", "system") }
     }
 
     private fun waitExit(p: Process, millis: Long): Boolean {
