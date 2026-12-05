@@ -55,7 +55,10 @@ object ChrootLaunch {
         apiLevel < 26 -> API_TOO_OLD
         su == null -> NO_ROOT
         abi !in setOf("arm64-v8a", "x86_64") -> UNSUPPORTED
-        !File(rootfs, "usr/sbin/chroot").canExecute() && !File(rootfs, "usr/bin/chroot").canExecute() -> MISSING_RUNTIME
+        // Presence only. The app runs as u0_a353; a chroot(1) binary marked executable
+        // by root is meaningful to root, not to the app. `canExecute` is always false
+        // for this app, which silently disables chroot even on a rooted phone.
+        !File(rootfs, "usr/sbin/chroot").isFile && !File(rootfs, "usr/bin/chroot").isFile -> MISSING_RUNTIME
         !File(rootfs, "bin/sh").exists() -> MISSING_RUNTIME
         else -> null
     }
