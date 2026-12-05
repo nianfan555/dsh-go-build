@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "baseline": "df4c9b2",
+  "target": "android",
+  "sources": {
+    "build-runtime.sh": {
+      "sha256": "ec369e1714aeb8fdc7fc1bf31d1766c1bbac87b2ee6fb3cd5b8ec62ee54be6a7",
+      "legacySha256": "a3a4d9e73ec60b24b502ac094cb44dbb528ec492daea18331291d7bce95ae326"
+    },
+    "lib/rtbuild.py": {
+      "sha256": "c12e0300d41e6db766ae8602293a0f0df3784d23f058ad5f1e7a3ef7dff0c17b",
+      "legacySha256": "235370e7cfd7173a34cd71a348a909b083cc49d118e5ac8ed27a298d6aa821aa"
+    }
+  },
+  "helperSha256": "bae82a36e20ea0ff8938b8aa94a005dfc485c0e2a910dba75251d5e67ea7b7e8",
+  "pinsCanonicalSha256": "567c19d5c3efad190a257e684fc8d5c41b34ea9fccf598422ff077bc42a75fb3",
+  "pinsLegacySha256": "97d8df4cf8438d96295a6c8554d35ad4809a47ba6f25597526ecd85093dae05e",
+  "companionSha256": "85d4678533627422d4c00cd7a92b6e5c1a97172a40b3b432338e0ffa579bcfe8"
+}
