@@ -1,0 +1,57 @@
+name: Verify fork branch
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch on nianfan555/dsh-Go
+        required: true
+        default: feat/chroot-launch
+      run_tests:
+        description: Also run the kotlin unit tests
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      FLUTTER_VERSION: 3.47.7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: nianfan555/dsh-Go
+          ref: ${{ inputs.ref }}
+          path: src
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - name: Merge l10n and regenerate
+        working-directory: src/app
+        run: |
+          flutter pub get
+          python3 tool/l10n_merge.py
+      - name: Generated l10n diff (what CI would expect committed)
+        working-directory: src
+        run: |
+          echo '===== L10N_DIFF_START ====='
+          git --no-pager diff -- app/lib/l10n/gen app/lib/l10n/app_en.arb app/lib/l10n/app_zh.arb
+          echo '===== L10N_DIFF_END ====='
+      - name: Analyze
+        working-directory: src/app
+        run: |
+          set +e
+          flutter analyze --no-pub
+          echo "analyze_exit=$?"
+      - name: Unit tests
+        if: ${{ inputs.run_tests }}
+        working-directory: src/app
+        run: |
+          set +e
+          flutter test --no-pub test/runtime test/state 2>&1 | tail -60
+          echo "test_exit=$?"
