@@ -1,0 +1,82 @@
+name: Build APK from a fork branch
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch on nianfan555/dsh-Go
+        required: true
+        default: feat/chroot-launch
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  FLUTTER_VERSION: 3.47.7
+  GRADLE_VERSION: 9.3.1
+  TZ: Asia/Shanghai
+  # runtime-cache release asset: the bundled Ubuntu rootfs + Node + DSH, 148 MB.
+  RUNTIME_ASSET_ID: '836372529'
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: nianfan555/dsh-Go
+          ref: ${{ inputs.ref }}
+          path: src
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+      - name: Restore the bundled runtime
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p src/runtime/out/arm64-v8a
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" \
+            -o /tmp/runtime.tar \
+            "https://api.github.com/repos/nianfan555/dsh-go-build/releases/assets/${{ env.RUNTIME_ASSET_ID }}"
+          tar -xf /tmp/runtime.tar -C src/runtime/out/arm64-v8a
+          python3 -I src/tooling/check_runtime_bundle.py arm64 < /dev/null || true
+          ls src/runtime/out/arm64-v8a | head
+      - name: Flutter plugins and local.properties
+        working-directory: src/app
+        run: |
+          flutter pub get --enforce-lockfile
+          printf 'sdk.dir=%s\nflutter.sdk=%s\n' "$ANDROID_HOME" "$FLUTTER_ROOT" > android/local.properties
+      - name: Localized strings are in sync
+        working-directory: src
+        run: |
+          python3 app/tool/l10n_merge.py --check
+      - name: Android unit tests
+        working-directory: src/app/android
+        run: gradle --stacktrace :app:testArm64DebugUnitTest -x :app:compileFlutterBuildArm64Debug
+      - name: NDK for libtawcroot.so
+        working-directory: src
+        run: |
+          version=$(python3 -c 'import json; print(json.load(open("runtime/tawcroot/source.json"))["ndkVersion"])')
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$version"
+          printf 'ANDROID_NDK_HOME=%s\n' "$ANDROID_HOME/ndk/$version" >> "$GITHUB_ENV"
+      - name: Build APK
+        working-directory: src
+        run: tooling/build-apk.sh -f arm64 --no-companion --no-star
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dsh-go-apk-arm64
+          path: src/app/build/app/outputs/flutter-apk/*.apk
+          retention-days: 14
+          if-no-files-found: error
