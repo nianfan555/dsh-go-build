@@ -1,0 +1,49 @@
+name: Publish built APK to a git branch
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: APK build run id
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Download the APK artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          aid=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/runs/${{ inputs.run_id }}/artifacts" \
+            | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(a["id"] for a in d["artifacts"] if a["name"]=="dsh-go-apk-arm64"))')
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/$aid/zip" -o /tmp/apk.zip
+          unzip -q -o /tmp/apk.zip -d /tmp/apk
+          apk=$(find /tmp/apk -name '*.apk' -print -quit)
+          cp "$apk" ./dsh-go-arm64.apk
+          sha256sum ./dsh-go-arm64.apk | tee SHA256SUMS
+          ls -l ./dsh-go-arm64.apk
+      - name: Push one file branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git config --global user.name github-actions
+          git config --global user.email github-actions@github.com
+          rm -rf /tmp/pub && mkdir /tmp/pub && cd /tmp/pub
+          git init -q
+          git checkout -q --orphan apk-artifact
+          cp "$GITHUB_WORKSPACE/dsh-go-arm64.apk" .
+          cp "$GITHUB_WORKSPACE/SHA256SUMS" .
+          git add dsh-go-arm64.apk SHA256SUMS
+          git commit -q -m "APK from run ${{ inputs.run_id }}"
+          git push --force "https://x-access-token:$GH_TOKEN@github.com/${{ github.repository }}.git" apk-artifact
+          echo pushed
