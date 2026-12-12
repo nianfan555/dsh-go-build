@@ -1,0 +1,55 @@
+name: Publish APK as a release asset
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: APK build run id
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Download the APK artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          aid=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/runs/${{ inputs.run_id }}/artifacts" \
+            | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(a["id"] for a in d["artifacts"] if a["name"]=="dsh-go-apk-arm64"))')
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/$aid/zip" -o /tmp/apk.zip
+          unzip -q -o /tmp/apk.zip -d /tmp/apk
+          apk=$(find /tmp/apk -name '*.apk' -print -quit)
+          cp "$apk" /tmp/dsh-go-arm64.apk
+          sha256sum /tmp/dsh-go-arm64.apk
+      - name: Create the release and upload the asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: apk-${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          api="https://api.github.com/repos/${{ github.repository }}"
+          # A second run for the same build reuses the release instead of failing.
+          rel=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" "$api/releases/tags/$TAG" \
+            | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("id",""))')
+          if [ -z "$rel" ]; then
+            rel=$(curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" \
+              -H 'Accept: application/vnd.github+json' "$api/releases" \
+              -d "{\"tag_name\":\"$TAG\",\"name\":\"dsh-go arm64 ($TAG)\",\"body\":\"Built from nianfan555/dsh-Go feat/chroot-launch. Test build: no signing key, no update.json.\"}" \
+              | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+          fi
+          echo "release=$rel"
+          curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Content-Type: application/vnd.android.package-archive" \
+            --data-binary @/tmp/dsh-go-arm64.apk \
+            "https://uploads.github.com/repos/${{ github.repository }}/releases/$rel/assets?name=dsh-go-arm64.apk" \
+            | python3 -c 'import json,sys; d=json.load(sys.stdin); print("asset", d.get("size"), d.get("browser_download_url"))'
+          echo "https://github.com/${{ github.repository }}/releases/tag/$TAG"
