@@ -1,0 +1,57 @@
+name: Publish APK to a transfer host
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: APK build run id
+        required: true
+
+permissions:
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Download the APK artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          aid=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/runs/${{ inputs.run_id }}/artifacts" \
+            | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(a["id"] for a in d["artifacts"] if a["name"]=="dsh-go-apk-arm64"))')
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/$aid/zip" -o /tmp/apk.zip
+          unzip -q -o /tmp/apk.zip -d /tmp/apk
+          apk=$(find /tmp/apk -name '*.apk' -print -quit)
+          cp "$apk" /tmp/dsh-go.apk
+          sha256sum /tmp/dsh-go.apk
+          ls -l /tmp/dsh-go.apk
+      - name: Upload to litterbox
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          curl -fsS --connect-timeout 20 --max-time 1800 \
+            -F "reqtype=fileupload" -F "time=72h" -F "fileToUpload=@/tmp/dsh-go.apk" \
+            https://litterbox.catbox.moe/resources/internals/api.php | tee /tmp/litter.txt
+          echo "LITTERBOX=$(cat /tmp/litter.txt)"
+      - name: Upload to tmpfiles
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          curl -fsS --connect-timeout 20 --max-time 1800 \
+            -F "file=@/tmp/dsh-go.apk" https://tmpfiles.org/api/v1/upload | tee /tmp/tmpf.txt
+      - name: Upload to 0x0.st
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          curl -fsS --connect-timeout 20 --max-time 1800 -F "file=@/tmp/dsh-go.apk" https://0x0.st | tee /tmp/zerox.txt
+      - name: Summary
+        run: |
+          echo "### APK transfer links" >> "$GITHUB_STEP_SUMMARY"
+          for f in /tmp/litter.txt /tmp/tmpf.txt /tmp/zerox.txt; do
+            [ -f "$f" ] && { echo "- $f: $(cat "$f" | head -c 300)" >> "$GITHUB_STEP_SUMMARY"; }
+          done
