@@ -1,4 +1,4 @@
-# dsh-go · Root 适配版（非官方构建）
+# dsh-go-root · Root 适配版（非官方构建）
 
 这是 [dsh-Go](https://github.com/ccch1mneyyy/dsh-Go) 的一个**实验性分支构建**，加了真 chroot 启动后端和可选的 Root 支持。
 上游不接受外部 PR，所以代码与安装包放在这里，供自己用或参考。
@@ -7,7 +7,7 @@
 
 | 项 | 值 |
 |---|---|
-| 最新 APK | [apk-48985207173](https://github.com/nianfan555/dsh-go-build/releases/tag/apk-48985207173) |
+| 最新 APK | [apk-48985207173](https://github.com/nianfan555/dsh-go-root/releases/tag/apk-48985207173) |
 | 文件名 | `dsh-go-arm64.apk` |
 | 大小 | 218 MB |
 | ABI | arm64-v8a |

@@ -49,7 +49,7 @@ jobs:
           mkdir -p src/runtime/out/arm64-v8a
           curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" \
             -o /tmp/runtime.tar \
-            "https://api.github.com/repos/nianfan555/dsh-go-build/releases/assets/${{ env.RUNTIME_ASSET_ID }}"
+            "https://api.github.com/repos/nianfan555/dsh-go-root/releases/assets/${{ env.RUNTIME_ASSET_ID }}"
           tar -xf /tmp/runtime.tar -C src/runtime/out/arm64-v8a
           python3 -I src/tooling/check_runtime_bundle.py arm64 < /dev/null || true
           ls src/runtime/out/arm64-v8a | head
